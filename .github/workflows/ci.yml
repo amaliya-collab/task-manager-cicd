@@ -1,0 +1,140 @@
+name: Java Application CI
+
+# Индивидуальное задание № 15 (GitHub Actions):
+# организация контроля покрытия кода автоматизированными тестами.
+# Quality gate реализован в Maven (jacoco:check, фаза verify), а workflow
+# передаёт порог, показывает покрытие в Job Summary и публикует отчёты.
+
+on:
+  push:
+    branches:
+      - main
+      - "feature/**"
+
+  pull_request:
+    branches:
+      - main
+
+  workflow_dispatch:
+    inputs:
+      min_coverage:
+        description: 'Минимальная доля покрытых строк (0.60 = 60%). Для негативного сценария: 0.99'
+        required: true
+        type: string
+        default: '0.60'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: java-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # При push и pull_request inputs пустые, поэтому берём значение по умолчанию.
+  MIN_LINE_COVERAGE: ${{ inputs.min_coverage || '0.60' }}
+
+jobs:
+  verify:
+    name: Build, tests and coverage gate
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Show toolchain
+        shell: pwsh
+        run: |
+          java -version
+          mvn -version
+          git --version
+
+      # Quality gate: если покрытие строк ниже порога, jacoco:check
+      # завершает Maven ошибкой, и шаг (а с ним Job) становится красным.
+      - name: Build and verify (coverage gate)
+        shell: pwsh
+        run: |
+          Write-Host "Coverage threshold: $env:MIN_LINE_COVERAGE"
+          mvn -B -ntp clean verify "-Djacoco.minimum.line=$env:MIN_LINE_COVERAGE"
+
+      - name: Generate Surefire HTML report
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path 'target/surefire-reports') {
+            mvn -B -ntp surefire-report:report-only
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host 'Surefire reports are absent.'
+          }
+
+      - name: Generate JaCoCo HTML report
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path 'target/jacoco.exec') {
+            mvn -B -ntp jacoco:report
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host 'JaCoCo execution data is absent.'
+          }
+
+      # Показывает покрытие на странице запуска (Summary) и в журнале.
+      - name: Coverage summary
+        if: always()
+        shell: pwsh
+        run: |
+          $csv = 'target/site/jacoco/jacoco.csv'
+          if (-not (Test-Path $csv)) {
+            Write-Host 'jacoco.csv is absent.'
+            exit 0
+          }
+          $rows    = Import-Csv $csv
+          $missed  = ($rows | Measure-Object LINE_MISSED  -Sum).Sum
+          $covered = ($rows | Measure-Object LINE_COVERED -Sum).Sum
+          $total   = $missed + $covered
+          $pct     = if ($total -gt 0) { [math]::Round(100.0 * $covered / $total, 2) } else { 0 }
+          $limit   = [double]$env:MIN_LINE_COVERAGE * 100
+          $verdict = if ($pct -ge $limit) { 'PASSED' } else { 'FAILED' }
+          Write-Host "LINE coverage: $covered / $total = $pct % (threshold $limit %) -> $verdict"
+          $lines = @(
+            '## JaCoCo coverage',
+            '',
+            '| Metric | Value |',
+            '|---|---|',
+            "| Covered lines | $covered of $total |",
+            "| Line coverage | $pct % |",
+            "| Threshold | $limit % |",
+            "| Quality gate | $verdict |"
+          )
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Upload test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-windows
+          path: |
+            target/surefire-reports/**
+            target/failsafe-reports/**
+            target/site/surefire-report.html
+            target/site/jacoco/**
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload executable JAR
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: task-manager-jar
+          path: target/task-manager-cicd-1.0.0.jar
+          if-no-files-found: error
+          retention-days: 7
