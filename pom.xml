@@ -22,7 +22,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <jacoco.version>0.8.15</jacoco.version>
         <!-- ИЗМЕНЕНО НА 0.99 ДЛЯ НЕГАТИВНОГО СЦЕНАРИЯ -->
-        <jacoco.minimum.line>0.99</jacoco.minimum.line>
+        <jacoco.minimum.line>0.60</jacoco.minimum.line>
     </properties>
 
     <dependencies>
